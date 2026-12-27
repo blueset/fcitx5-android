@@ -23,41 +23,44 @@ public:
 
     Instance *instance() { return instance_; }
 
-    void updateCandidateList(const std::vector<std::string> &candidates, const int size);
-    void commitString(const std::string &str, const int cursor);
+    void updateCandidateList(const std::vector<CandidateEntity> &candidates, int total);
+    void commitString(const std::string &str, int cursor);
     void updateClientPreedit(const Text &clientPreedit);
-    void updateInputPanel(const Text &preedit, const Text &auxUp, const Text &auxDown);
-    void releaseInputContext(const int uid);
+    void updateInputPanel(const Text &preedit, const Text &auxUp, const Text &auxDown, const std::vector<CandidateActionEntity> &tabs);
+    void releaseInputContext(int uid);
     void updatePagedCandidate(const PagedCandidateEntity &paged);
 
-    void keyEvent(const Key &key, bool isRelease, const int timestamp);
+    void keyEvent(const Key &key, bool isRelease, int timestamp);
     void forwardKey(const Key &key, bool isRelease);
     bool selectCandidate(int idx);
     bool isInputPanelEmpty();
     void resetInputContext();
     void repositionCursor(int idx);
     void focusInputContext(bool focus);
-    void activateInputContext(const int uid, const std::string &pkgName);
-    void deactivateInputContext(const int uid);
+    void activateInputContext(int uid, const std::string &pkgName);
+    void deactivateInputContext(int uid);
     [[nodiscard]] InputContext *activeInputContext() const;
     void setCapabilityFlags(uint64_t flag);
-    std::vector<std::string> getCandidates(const int offset, const int limit);
-    std::vector<CandidateAction> getCandidateActions(const int idx);
-    void triggerCandidateAction(const int idx, const int actionIdx);
-    void deleteSurrounding(const int before, const int after);
+    std::vector<CandidateEntity> getCandidates(int offset, int limit);
+    std::vector<CandidateActionEntity> getCandidateActions(int idx);
+    void triggerCandidateAction(int idx, int actionIdx);
+    void triggerTabAction(int idx);
+    void deleteSurrounding(int before, int after);
     void showToast(const std::string &s);
-    void setCandidatePagingMode(const int mode);
+    void setCandidatePagingMode(int mode);
     void offsetCandidatePage(int delta);
+    void triggerCandidateListTabAction(int id);
     void setCandidateListCallback(const CandidateListCallback &callback);
     void setCommitStringCallback(const CommitStringCallback &callback);
     void setPreeditCallback(const ClientPreeditCallback &callback);
-    void setInputPanelAuxCallback(const InputPanelCallback &callback);
+    void setInputPanelCallback(const InputPanelCallback &callback);
     void setKeyEventCallback(const KeyEventCallback &callback);
     void setInputMethodChangeCallback(const InputMethodChangeCallback &callback);
     void setStatusAreaUpdateCallback(const StatusAreaUpdateCallback &callback);
     void setDeleteSurroundingCallback(const DeleteSurroundingCallback &callback);
     void setToastCallback(const ToastCallback &callback);
     void setPagedCandidateCallback(const PagedCandidateCallback &callback);
+    void setSwitchInputMethodCallback(const SwitchInputMethodCallback &callback);
 
 private:
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, keyEvent);
@@ -73,19 +76,22 @@ private:
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, getCandidates);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, getCandidateActions);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, triggerCandidateAction);
+    FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, triggerTabAction);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, showToast);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, setCandidatePagingMode);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, offsetCandidatePage);
+    FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, triggerCandidateListTabAction);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, setCandidateListCallback);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, setCommitStringCallback);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, setPreeditCallback);
-    FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, setInputPanelAuxCallback);
+    FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, setInputPanelCallback);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, setKeyEventCallback);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, setInputMethodChangeCallback);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, setStatusAreaUpdateCallback);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, setDeleteSurroundingCallback);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, setToastCallback);
     FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, setPagedCandidateCallback);
+    FCITX_ADDON_EXPORT_FUNCTION(AndroidFrontend, setSwitchInputMethodCallback);
 
     Instance *instance_;
     FocusGroup focusGroup_;
@@ -94,16 +100,20 @@ private:
     std::vector<std::unique_ptr<HandlerTableEntry<EventHandler>>> eventHandlers_;
     int pagingMode_;
 
-    CandidateListCallback candidateListCallback = [](const std::vector<std::string> &, const int) {};
+    CandidateListCallback candidateListCallback = [](const std::vector<CandidateEntity> &, const int) {};
     CommitStringCallback commitStringCallback = [](const std::string &, const int) {};
     ClientPreeditCallback preeditCallback = [](const Text &) {};
-    InputPanelCallback inputPanelCallback = [](const fcitx::Text &, const fcitx::Text &, const Text &) {};
+    InputPanelCallback inputPanelCallback = [](const fcitx::Text &, const fcitx::Text &, const Text &, const std::vector<CandidateActionEntity> &) {};
     KeyEventCallback keyEventCallback = [](const int, const uint32_t, const uint32_t, const bool, const int) {};
-    InputMethodChangeCallback imChangeCallback = [] {};
-    StatusAreaUpdateCallback statusAreaUpdateCallback = [] {};
+    InputMethodChangeCallback imChangeCallback = [](const InputMethodStatus &) {};
+    StatusAreaUpdateCallback statusAreaUpdateCallback = [](const std::vector<ActionEntity> &, const InputMethodStatus &) {};
     DeleteSurroundingCallback deleteSurroundingCallback = [](const int, const int) {};
     ToastCallback toastCallback = [](const std::string &) {};
     PagedCandidateCallback pagedCandidateCallback = [](const PagedCandidateEntity &) {};
+    SwitchInputMethodCallback switchInputMethodCallback = [](const int, const std::string &) {};
+
+    InputMethodStatus makeInputMethodStatus(InputContext* ic);
+    std::vector<ActionEntity> makeStatusAreaActions(InputContext* ic);
 };
 } // namespace fcitx
 

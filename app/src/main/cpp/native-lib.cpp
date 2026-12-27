@@ -40,6 +40,7 @@
 #include <boost/iostreams/stream_buffer.hpp>
 #include "customphrase.h"
 
+#include "androidaddonloader/androidaddonloader.h"
 #include "androidfrontend/androidfrontend_public.h"
 #include "jni-utils.h"
 #include "nativestreambuf.h"
@@ -82,7 +83,7 @@ public:
 
     void startup(const std::function<void(fcitx::AddonInstance *)> &setupCallback) {
         p_instance = std::make_unique<fcitx::Instance>(0, nullptr);
-        p_instance->addonManager().registerDefaultLoader(nullptr);
+        p_instance->addonManager().registerLoader(std::make_unique<fcitx::AndroidSharedLibraryLoader>());
         p_dispatcher = std::make_unique<fcitx::EventDispatcher>();
         p_dispatcher->attach(&p_instance->eventLoop());
         p_instance->initialize();
@@ -153,7 +154,7 @@ public:
         auto *ic = p_frontend->call<fcitx::IAndroidFrontend::activeInputContext>();
         if (!ic) return nullptr;
         auto *entry = p_instance->inputMethodEntry(ic);
-        auto *engine = static_cast<fcitx::InputMethodEngine *>(p_instance->addonManager().addon(entry->addon(), true));
+        auto *engine = p_instance->inputMethodEngine(ic);
         return std::make_unique<InputMethodStatus>(entry, engine, ic);
     }
 
@@ -409,7 +410,7 @@ public:
         action->activate(ic);
     }
 
-    std::vector<std::string> getCandidates(int offset, int limit) {
+    std::vector<CandidateEntity> getCandidates(int offset, int limit) {
         return p_frontend->call<fcitx::IAndroidFrontend::getCandidates>(offset, limit);
     }
 
@@ -431,6 +432,10 @@ public:
 
     void offsetCandidatePage(int delta) {
         return p_frontend->call<fcitx::IAndroidFrontend::offsetCandidatePage>(delta);
+    }
+
+    void triggerCandidateListTabAction(int id) {
+        return p_frontend->call<fcitx::IAndroidFrontend::triggerCandidateListTabAction>(id);
     }
 
     void save() {
@@ -527,7 +532,10 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_startupFcitx(
     const std::string data_home = fcitx::stringutils::joinPath(*extData_, "data");
     const std::string usr_share = fcitx::stringutils::joinPath(*appData_, "usr", "share");
     const std::string locale_dir = fcitx::stringutils::joinPath(usr_share, "locale");
-    const std::string libime_data = fcitx::stringutils::joinPath(usr_share, "libime");
+    const std::string libime_data = fcitx::stringutils::concat(
+            fcitx::stringutils::joinPath(*extData_, "data", "libime"), ":",
+            fcitx::stringutils::joinPath(usr_share, "libime")
+    );
     const std::string lua_path = fcitx::stringutils::concat(
             fcitx::stringutils::joinPath(data_home, "lua", "?.lua"), ";",
             fcitx::stringutils::joinPath(data_home, "lua", "?", "init.lua"), ";",
@@ -542,7 +550,7 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_startupFcitx(
     );
 
     // prevent StandardPath from resolving it's hardcoded installation path
-    setenv("SKIP_FCITX_PATH", "1", 1);
+    // setenv("SKIP_FCITX_PATH", "1", 1);
     // for fcitx default profile [DefaultInputMethod]
     setenv("LANG", lang_.c_str(), 1);
     // for libintl-lite loading gettext .mo translations
@@ -583,15 +591,15 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_startupFcitx(
         fcitx::registerDomain(CString(env, domain), locale_dir_char);
     }
 
-    auto candidateListCallback = [](const std::vector<std::string> &candidates, const int size) {
+    auto candidateListCallback = [](const std::vector<CandidateEntity> &candidates, const int total) {
         auto env = GlobalRef->AttachEnv();
-        auto candidatesArray = JRef<jobjectArray>(env, env->NewObjectArray(static_cast<int>(candidates.size()), GlobalRef->String, nullptr));
+        auto candidatesArray = JRef<jobjectArray>(env, env->NewObjectArray(static_cast<int>(candidates.size()), GlobalRef->Candidate, nullptr));
         int i = 0;
-        for (const auto &s: candidates) {
-            env->SetObjectArrayElement(candidatesArray, i++, JString(env, s));
+        for (const auto &candidate: candidates) {
+            env->SetObjectArrayElement(candidatesArray, i++, candidateEntityToObject(env, candidate));
         }
         auto vararg = JRef<jobjectArray>(env, env->NewObjectArray(2, GlobalRef->Object, nullptr));
-        auto candidatesCount = JRef(env, env->NewObject(GlobalRef->Integer, GlobalRef->IntegerInit, size));
+        auto candidatesCount = JRef(env, env->NewObject(GlobalRef->Integer, GlobalRef->IntegerInit, total));
         env->SetObjectArrayElement(vararg, 0, *candidatesCount);
         env->SetObjectArrayElement(vararg, 1, *candidatesArray);
         env->CallStaticVoidMethod(GlobalRef->Fcitx, GlobalRef->HandleFcitxEvent, 0, *vararg);
@@ -610,12 +618,18 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_startupFcitx(
         env->SetObjectArrayElement(vararg, 0, fcitxTextToJObject(env, clientPreedit));
         env->CallStaticVoidMethod(GlobalRef->Fcitx, GlobalRef->HandleFcitxEvent, 2, *vararg);
     };
-    auto inputPanelAuxCallback = [](const fcitx::Text &preedit, const fcitx::Text &auxUp, const fcitx::Text &auxDown) {
+    auto inputPanelCallback = [](const fcitx::Text &preedit, const fcitx::Text &auxUp, const fcitx::Text &auxDown, const std::vector<CandidateActionEntity> &tabs) {
         auto env = GlobalRef->AttachEnv();
-        auto vararg = JRef<jobjectArray>(env, env->NewObjectArray(3, GlobalRef->FormattedText, nullptr));
+        auto vararg = JRef<jobjectArray>(env, env->NewObjectArray(4, GlobalRef->Object, nullptr));
         env->SetObjectArrayElement(vararg, 0, fcitxTextToJObject(env, preedit));
         env->SetObjectArrayElement(vararg, 1, fcitxTextToJObject(env, auxUp));
         env->SetObjectArrayElement(vararg, 2, fcitxTextToJObject(env, auxDown));
+        auto tabsArray = JRef<jobjectArray>(env, env->NewObjectArray(static_cast<int>(tabs.size()), GlobalRef->CandidateAction, nullptr));
+        int i = 0;
+        for (const auto &tab: tabs) {
+            env->SetObjectArrayElement(tabsArray, i++, fcitxCandidateActionToObject(env, tab));
+        }
+        env->SetObjectArrayElement(vararg, 3, *tabsArray);
         env->CallStaticVoidMethod(GlobalRef->Fcitx, GlobalRef->HandleFcitxEvent, 3, *vararg);
     };
     auto readyCallback = []() {
@@ -633,21 +647,16 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_startupFcitx(
         env->SetObjectArrayElement(vararg, 4, env->NewObject(GlobalRef->Integer, GlobalRef->IntegerInit, timestamp));
         env->CallStaticVoidMethod(GlobalRef->Fcitx, GlobalRef->HandleFcitxEvent, 5, *vararg);
     };
-    auto imChangeCallback = []() {
-        std::unique_ptr<InputMethodStatus> status = Fcitx::Instance().inputMethodStatus();
-        if (!status) return;
+    auto imChangeCallback = [](const InputMethodStatus &status) {
         auto env = GlobalRef->AttachEnv();
-        auto vararg = JRef<jobjectArray>(env, env->NewObjectArray(1, GlobalRef->Object, nullptr));
-        auto obj = JRef(env, fcitxInputMethodStatusToJObject(env, *status));
+        auto vararg = JRef<jobjectArray>(env, env->NewObjectArray(2, GlobalRef->Object, nullptr));
+        auto obj = JRef(env, fcitxInputMethodStatusToJObject(env, status));
         env->SetObjectArrayElement(vararg, 0, obj);
         env->CallStaticVoidMethod(GlobalRef->Fcitx, GlobalRef->HandleFcitxEvent, 6, *vararg);
     };
-    auto statusAreaUpdateCallback = []() {
-        std::unique_ptr<InputMethodStatus> status = Fcitx::Instance().inputMethodStatus();
-        if (!status) return;
+    auto statusAreaUpdateCallback = [](const std::vector<ActionEntity> &actions, const InputMethodStatus &status) {
         auto env = GlobalRef->AttachEnv();
-        auto vararg = JRef<jobjectArray>(env, env->NewObjectArray(static_cast<int>(2), GlobalRef->Object, nullptr));
-        const auto actions = Fcitx::Instance().statusAreaActions();
+        auto vararg = JRef<jobjectArray>(env, env->NewObjectArray(2, GlobalRef->Object, nullptr));
         auto actionArray = JRef<jobjectArray>(env, env->NewObjectArray(static_cast<int>(actions.size()), GlobalRef->Action, nullptr));
         int i = 0;
         for (const auto &a: actions) {
@@ -655,7 +664,7 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_startupFcitx(
             env->SetObjectArrayElement(actionArray, i++, obj);
         }
         env->SetObjectArrayElement(vararg, 0, actionArray);
-        auto statusObj = JRef(env, fcitxInputMethodStatusToJObject(env, *status));
+        auto statusObj = JRef(env, fcitxInputMethodStatusToJObject(env, status));
         env->SetObjectArrayElement(vararg, 1, statusObj);
         env->CallStaticVoidMethod(GlobalRef->Fcitx, GlobalRef->HandleFcitxEvent, 7, *vararg);
     };
@@ -692,6 +701,14 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_startupFcitx(
         env->SetObjectArrayElement(vararg, 4, hasNext);
         env->CallStaticVoidMethod(GlobalRef->Fcitx, GlobalRef->HandleFcitxEvent, 9, *vararg);
     };
+    auto switchInputMethodCallback = [](const int reason, const std::string &oldIM) {
+        auto env = GlobalRef->AttachEnv();
+        auto vararg = JRef<jobjectArray>(env, env->NewObjectArray(2, GlobalRef->Object, nullptr));
+        auto reasonInteger = JRef(env, env->NewObject(GlobalRef->Integer, GlobalRef->IntegerInit, reason));
+        env->SetObjectArrayElement(vararg, 0, reasonInteger);
+        env->SetObjectArrayElement(vararg, 1, JString(env, oldIM));
+        env->CallStaticVoidMethod(GlobalRef->Fcitx, GlobalRef->HandleFcitxEvent, 10, *vararg);
+    };
     auto toastCallback = [](const std::string &s) {
         auto env = GlobalRef->AttachEnv();
         env->CallStaticVoidMethod(GlobalRef->Fcitx, GlobalRef->ShowToast, *JString(env, s));
@@ -706,12 +723,13 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_startupFcitx(
         androidfrontend->template call<fcitx::IAndroidFrontend::setCandidateListCallback>(candidateListCallback);
         androidfrontend->template call<fcitx::IAndroidFrontend::setCommitStringCallback>(commitStringCallback);
         androidfrontend->template call<fcitx::IAndroidFrontend::setPreeditCallback>(preeditCallback);
-        androidfrontend->template call<fcitx::IAndroidFrontend::setInputPanelAuxCallback>(inputPanelAuxCallback);
+        androidfrontend->template call<fcitx::IAndroidFrontend::setInputPanelCallback>(inputPanelCallback);
         androidfrontend->template call<fcitx::IAndroidFrontend::setKeyEventCallback>(keyEventCallback);
         androidfrontend->template call<fcitx::IAndroidFrontend::setInputMethodChangeCallback>(imChangeCallback);
         androidfrontend->template call<fcitx::IAndroidFrontend::setStatusAreaUpdateCallback>(statusAreaUpdateCallback);
         androidfrontend->template call<fcitx::IAndroidFrontend::setDeleteSurroundingCallback>(deleteSurroundingCallback);
         androidfrontend->template call<fcitx::IAndroidFrontend::setPagedCandidateCallback>(pagedCandidateCallback);
+        androidfrontend->template call<fcitx::IAndroidFrontend::setSwitchInputMethodCallback>(switchInputMethodCallback);
         androidfrontend->template call<fcitx::IAndroidFrontend::setToastCallback>(toastCallback);
     });
     FCITX_INFO() << "Finishing startup";
@@ -954,9 +972,9 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_setFcitxAddonState(JNIEnv *env, jclass 
     const auto enabled = env->GetBooleanArrayElements(state, nullptr);
     for (int i = 0; i < nameLength; i++) {
         auto jName = JRef<jstring>(env, env->GetObjectArrayElement(name, i));
-        map.insert({CString(env, jName), enabled[i]});
+        map.emplace(CString(env, jName), enabled[i]);
     }
-    env->ReleaseBooleanArrayElements(state, enabled, 0);
+    env->ReleaseBooleanArrayElements(state, enabled, JNI_ABORT);
     Fcitx::Instance().setAddonState(map);
 }
 
@@ -986,6 +1004,15 @@ JNIEXPORT void JNICALL
 Java_org_fcitx_fcitx5_android_core_Fcitx_focusInputContext(JNIEnv *env, jclass clazz, jboolean focus) {
     RETURN_IF_NOT_RUNNING
     Fcitx::Instance().focusInputContext(focus);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_org_fcitx_fcitx5_android_core_Fcitx_focusInputContextOutIn(JNIEnv *env, jclass clazz) {
+    RETURN_IF_NOT_RUNNING
+    auto &instance = Fcitx::Instance();
+    instance.focusInputContext(false);
+    instance.focusInputContext(true);
 }
 
 extern "C"
@@ -1036,10 +1063,10 @@ Java_org_fcitx_fcitx5_android_core_Fcitx_getFcitxCandidates(JNIEnv *env, jclass 
     RETURN_VALUE_IF_NOT_RUNNING(nullptr)
     auto candidates = Fcitx::Instance().getCandidates(static_cast<int>(offset), static_cast<int>(limit));
     int size = static_cast<int>(candidates.size());
-    jobjectArray array = env->NewObjectArray(size, GlobalRef->String, nullptr);
+    jobjectArray array = env->NewObjectArray(size, GlobalRef->Candidate, nullptr);
     for (int i = 0; i < size; i++) {
-        auto str = JString(env, candidates[i]);
-        env->SetObjectArrayElement(array, i, str);
+        auto obj = JRef(env, candidateEntityToObject(env, candidates[i]));
+        env->SetObjectArrayElement(array, i, obj);
     }
     return array;
 }
@@ -1077,6 +1104,13 @@ JNIEXPORT void JNICALL
 Java_org_fcitx_fcitx5_android_core_Fcitx_offsetFcitxCandidatePage(JNIEnv *env, jclass clazz, jint delta) {
     RETURN_IF_NOT_RUNNING
     Fcitx::Instance().offsetCandidatePage(delta);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_org_fcitx_fcitx5_android_core_Fcitx_triggerFcitxCandidateListTabAction(JNIEnv *env, jclass clazz, jint id) {
+    RETURN_IF_NOT_RUNNING
+    Fcitx::Instance().triggerCandidateListTabAction(id);
 }
 
 extern "C"

@@ -17,8 +17,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.FcitxApplication
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.databinding.ActivityLogBinding
@@ -41,12 +41,14 @@ class LogActivity : AppCompatActivity() {
     private fun registerLauncher() {
         launcher = registerForActivityResult(CreateDocument("text/plain")) { uri ->
             if (uri == null) return@registerForActivityResult
-            lifecycleScope.launch(NonCancellable + Dispatchers.IO) {
+            lifecycleScope.launch {
                 runCatching {
-                    contentResolver.openOutputStream(uri)!!.use { stream ->
-                        stream.bufferedWriter().use { writer ->
-                            writer.write(DeviceInfo.get(this@LogActivity))
-                            writer.write(logView.currentLog)
+                    withContext(Dispatchers.IO) {
+                        contentResolver.openOutputStream(uri)!!.use { stream ->
+                            stream.bufferedWriter().use { writer ->
+                                writer.write(DeviceInfo.get(this@LogActivity))
+                                writer.write(logView.currentLog)
+                            }
                         }
                     }
                 }.let { toast(it) }
@@ -71,27 +73,22 @@ class LogActivity : AppCompatActivity() {
         }
         setContentView(binding.root)
         setSupportActionBar(binding.toolbar)
-        with(binding) {
-            setSupportActionBar(toolbar)
-            this@LogActivity.logView = logView
-            if (intent.hasExtra(FROM_CRASH)) {
-                fromCrash = true
-                supportActionBar!!.setTitle(R.string.crash_logs)
-                AlertDialog.Builder(this@LogActivity)
-                    .setTitle(R.string.app_crash)
-                    .setMessage(R.string.app_crash_message)
-                    .setPositiveButton(android.R.string.ok, null)
-                    .show()
-                logView.append("--------- Crash stacktrace")
-                logView.append(intent.getStringExtra(CRASH_STACK_TRACE) ?: "<empty>")
-                logView.setLogcat(Logcat(FcitxApplication.getLastPid()))
-            } else {
-                supportActionBar!!.apply {
-                    setDisplayHomeAsUpEnabled(true)
-                    setTitle(R.string.real_time_logs)
-                }
-                logView.setLogcat(Logcat())
-            }
+        this@LogActivity.logView = binding.logView
+        if (intent.hasExtra(FROM_CRASH)) {
+            fromCrash = true
+            supportActionBar!!.setTitle(R.string.crash_logs)
+            AlertDialog.Builder(this@LogActivity)
+                .setTitle(R.string.app_crash)
+                .setMessage(R.string.app_crash_message)
+                .setPositiveButton(android.R.string.ok, null)
+                .show()
+            logView.append("--------- Crash stacktrace")
+            logView.append(intent.getStringExtra(CRASH_STACK_TRACE) ?: "<empty>")
+            logView.setLogcat(Logcat(FcitxApplication.getLastPid()))
+        } else {
+            supportActionBar!!.setDisplayHomeAsUpEnabled(true)
+            supportActionBar!!.setTitle(R.string.real_time_logs)
+            logView.setLogcat(Logcat())
         }
         registerLauncher()
     }

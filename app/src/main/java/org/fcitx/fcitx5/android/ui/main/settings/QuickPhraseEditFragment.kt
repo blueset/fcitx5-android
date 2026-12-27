@@ -5,12 +5,12 @@
 package org.fcitx.fcitx5.android.ui.main.settings
 
 import android.app.AlertDialog
+import android.os.Bundle
 import android.view.View
 import android.view.inputmethod.EditorInfo
-import androidx.core.os.bundleOf
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.R
@@ -19,6 +19,8 @@ import org.fcitx.fcitx5.android.data.quickphrase.QuickPhraseData
 import org.fcitx.fcitx5.android.data.quickphrase.QuickPhraseEntry
 import org.fcitx.fcitx5.android.ui.common.BaseDynamicListUi
 import org.fcitx.fcitx5.android.ui.common.OnItemChangedListener
+import org.fcitx.fcitx5.android.ui.main.EditDeleteMenuProvider
+import org.fcitx.fcitx5.android.ui.main.MainViewModel.ButtonMode
 import org.fcitx.fcitx5.android.utils.NaiveDustman
 import org.fcitx.fcitx5.android.utils.lazyRoute
 import org.fcitx.fcitx5.android.utils.materialTextInput
@@ -119,9 +121,19 @@ class QuickPhraseEditFragment : ProgressFragment(), OnItemChangedListener<QuickP
         ui.addTouchCallback()
         resetDustman()
         ui.setViewModel(viewModel)
-        viewModel.enableToolbarEditButton(initialEntries.isNotEmpty()) {
-            ui.enterMultiSelect(requireActivity().onBackPressedDispatcher)
-        }
+        viewModel.toolbarButton.value =
+            if (ui.entries.isNotEmpty()) ButtonMode.EDIT else ButtonMode.NONE
+        requireActivity().addMenuProvider(
+            EditDeleteMenuProvider(
+                buttonMode = viewModel.toolbarButton,
+                editButtonAction = { ui.enterMultiSelect(requireActivity().onBackPressedDispatcher) },
+                deleteButtonAction = { ui.deleteSelected(); ui.exitMultiSelect() },
+                menuHost = requireActivity(),
+                lifecycleOwner = viewLifecycleOwner,
+            ),
+            viewLifecycleOwner,
+            Lifecycle.State.STARTED
+        )
         return ui.root
     }
 
@@ -147,12 +159,15 @@ class QuickPhraseEditFragment : ProgressFragment(), OnItemChangedListener<QuickP
     private fun saveConfig() {
         if (!dustman.dirty) return
         resetDustman()
-        lifecycleScope.launch(NonCancellable + Dispatchers.IO) {
-            quickPhrase.saveData(QuickPhraseData(ui.entries))
-            launch(Dispatchers.Main) {
-                // tell parent that we need to reload
-                parentFragmentManager.setFragmentResult(RESULT, bundleOf(RESULT to quickPhrase))
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                quickPhrase.saveData(QuickPhraseData(ui.entries))
             }
+            // tell parent that we need to reload
+            parentFragmentManager.setFragmentResult(
+                RESULT,
+                Bundle().apply { putParcelable(RESULT, quickPhrase) }
+            )
         }
     }
 
@@ -163,11 +178,6 @@ class QuickPhraseEditFragment : ProgressFragment(), OnItemChangedListener<QuickP
     override fun onStart() {
         super.onStart()
         viewModel.setToolbarTitle(quickPhrase.name)
-        if (isInitialized) {
-            viewModel.enableToolbarEditButton(ui.entries.isNotEmpty()) {
-                ui.enterMultiSelect(requireActivity().onBackPressedDispatcher)
-            }
-        }
     }
 
     override fun onStop() {
@@ -175,7 +185,6 @@ class QuickPhraseEditFragment : ProgressFragment(), OnItemChangedListener<QuickP
         if (isInitialized) {
             ui.exitMultiSelect()
         }
-        viewModel.disableToolbarEditButton()
         super.onStop()
     }
 

@@ -100,11 +100,15 @@ class CandidatesView(
     private val candidatesUi = PagedCandidatesUi(
         ctx, theme, setupTextView,
         onCandidateClick = { index -> fcitx.launchOnReady { it.select(index) } },
+        onCandidateAction = { index, text, view -> showCandidateActionMenu(index, text, view) },
         onPrevPage = { fcitx.launchOnReady { it.offsetCandidatePage(-1) } },
         onNextPage = { fcitx.launchOnReady { it.offsetCandidatePage(1) } }
     )
 
-    private var bottomInsets = 0
+    override fun onStartHandleFcitxEvent() {
+        val inputPanelData = fcitx.runImmediately { inputPanelCached }
+        handleFcitxEvent(FcitxEvent.InputPanelEvent(inputPanelData))
+    }
 
     override fun handleFcitxEvent(it: FcitxEvent<*>) {
         when (it) {
@@ -136,9 +140,10 @@ class CandidatesView(
         } else {
             // RecyclerView won't update its items when ancestor view is GONE
             visibility = INVISIBLE
-            touchEventReceiverWindow.dismiss()
         }
     }
+
+    private var bottomInsets = 0
 
     private fun updatePosition() {
         if (visibility != VISIBLE) {
@@ -188,6 +193,21 @@ class CandidatesView(
         updatePosition()
     }
 
+    /**
+     * Anchor candidates view to bottom-left corner, takes navbar bottom insets into consideration.
+     * Should only be used when [CursorAnchorInfo][android.view.inputmethod.CursorAnchorInfo] is invalid
+     */
+    fun updateCursorAnchor(@Size(2) parent: FloatArray) {
+        val (parentWidth, parentHeight) = parent
+        val bottom = parentHeight - bottomInsets
+        anchorPosition[0] = 0f
+        anchorPosition[1] = bottom
+        anchorPosition[2] = bottom
+        parentSize[0] = parentWidth
+        parentSize[1] = parentHeight
+        updatePosition()
+    }
+
     init {
         // invisible by default
         visibility = INVISIBLE
@@ -227,6 +247,13 @@ class CandidatesView(
         super.onAttachedToWindow()
         viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
         viewTreeObserver.addOnPreDrawListener(preDrawListener)
+    }
+
+    override fun setVisibility(visibility: Int) {
+        if (visibility != VISIBLE) {
+            touchEventReceiverWindow.dismiss()
+        }
+        super.setVisibility(visibility)
     }
 
     override fun onDetachedFromWindow() {

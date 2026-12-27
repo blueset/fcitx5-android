@@ -1,6 +1,6 @@
 /*
  * SPDX-License-Identifier: LGPL-2.1-or-later
- * SPDX-FileCopyrightText: Copyright 2021-2023 Fcitx5 for Android Contributors
+ * SPDX-FileCopyrightText: Copyright 2021-2026 Fcitx5 for Android Contributors
  */
 package org.fcitx.fcitx5.android.input.popup
 
@@ -62,9 +62,9 @@ val PopupPreset: Map<String, Array<String>> = hashMapOf(
     "I" to arrayOf(")", "i", "Î", "Ï", "Í", "Ī", "Į", "Ì"),
     "O" to arrayOf("&", "o", "Ô", "Ö", "Ò", "Ó", "Œ", "Ø", "Ō", "Õ"),
     "Z" to arrayOf("'", "z", "`", "Ž", "Ź", "Ż"),
-    "X" to arrayOf(":", "x"),
+    "X" to arrayOf(":", "x", "×"),
     "C" to arrayOf("\"", "c", "Ç", "Ć", "Č"),
-    "V" to arrayOf("?", "v"),
+    "V" to arrayOf("?", "v", "¿", "Ü", "Ǖ", "Ǘ", "Ǚ", "Ǜ"),
     "B" to arrayOf("!", "b", "¡"),
     "K" to arrayOf("(", "k"),
     "M" to arrayOf("\\", "m"),
@@ -125,7 +125,7 @@ val PopupPreset: Map<String, Array<String>> = hashMapOf(
     "1" to arrayOf("¹", "½", "⅓", "¼", "⅕", "⅙", "⅐", "⅛", "⅑", "⅒"),
     "2" to arrayOf("²", "⅖", "⅔"),
     "3" to arrayOf("³", "⅗", "¾", "⅜"),
-    "4" to arrayOf("⁴", "⅘", "⅝", "⅚"),
+    "4" to arrayOf("⁴", "⅘"),
     "5" to arrayOf("⁵", "⅝", "⅚"),
     "6" to arrayOf("⁶"),
     "7" to arrayOf("⁷", "⅞"),

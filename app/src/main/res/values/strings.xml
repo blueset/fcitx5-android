@@ -315,4 +315,10 @@
     <string name="emoji_skin_tone_type_5">🏾 Type-5</string>
     <string name="emoji_skin_tone_type_6">🏿 Type-6</string>
     <string name="hide_unsupported_emojis">Hide unsupported Emojis</string>
+    <string name="key_border_stroke">Enable stroke for key border</string>
+    <string name="preferred_voice_input">Preferred voice input</string>
+    <string name="edit_text_playground">EditText Playground</string>
+    <string name="keyboard_height_percent_base">Keyboard height percent base</string>
+    <string name="display_metrics">Display metrics (Resources.getDisplayMetrics)</string>
+    <string name="real_size">Real size (Display.getRealSize)</string>
 </resources>

@@ -18,9 +18,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.NotificationCompat
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.fcitx.fcitx5.android.R
@@ -30,7 +30,9 @@ import org.fcitx.fcitx5.android.data.table.TableManager
 import org.fcitx.fcitx5.android.data.table.dict.Dictionary
 import org.fcitx.fcitx5.android.ui.common.BaseDynamicListUi
 import org.fcitx.fcitx5.android.ui.common.OnItemChangedListener
+import org.fcitx.fcitx5.android.ui.main.EditDeleteMenuProvider
 import org.fcitx.fcitx5.android.ui.main.MainViewModel
+import org.fcitx.fcitx5.android.ui.main.MainViewModel.ButtonMode
 import org.fcitx.fcitx5.android.utils.NaiveDustman
 import org.fcitx.fcitx5.android.utils.importErrorDialog
 import org.fcitx.fcitx5.android.utils.notificationManager
@@ -128,6 +130,23 @@ class TableInputMethodFragment : Fragment(), OnItemChangedListener<TableBasedInp
         return ui.root
     }
 
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        viewModel.toolbarButton.value =
+            if (ui.entries.isNotEmpty()) ButtonMode.EDIT else ButtonMode.NONE
+        requireActivity().addMenuProvider(
+            EditDeleteMenuProvider(
+                buttonMode = viewModel.toolbarButton,
+                editButtonAction = { ui.enterMultiSelect(requireActivity().onBackPressedDispatcher) },
+                deleteButtonAction = { ui.deleteSelected(); ui.exitMultiSelect() },
+                menuHost = requireActivity(),
+                lifecycleOwner = viewLifecycleOwner,
+            ),
+            viewLifecycleOwner,
+            Lifecycle.State.STARTED
+        )
+    }
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -211,7 +230,7 @@ class TableInputMethodFragment : Fragment(), OnItemChangedListener<TableBasedInp
         val ctx = requireContext()
         val cr = ctx.contentResolver
         val nm = ctx.notificationManager
-        lifecycleScope.launch(NonCancellable + Dispatchers.IO) {
+        lifecycleScope.launch {
             val importId = IMPORT_ID++
             val fileName = cr.queryFileName(uri) ?: return@launch
             if (!fileName.endsWith(".zip")) {
@@ -227,11 +246,11 @@ class TableInputMethodFragment : Fragment(), OnItemChangedListener<TableBasedInp
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .build().let { nm.notify(importId, it) }
             try {
-                val inputStream = cr.openInputStream(uri)!!
-                val imported = TableManager.importFromZip(inputStream).getOrThrow()
-                withContext(Dispatchers.Main) {
-                    ui.addItem(item = imported)
+                val imported = withContext(Dispatchers.IO) {
+                    val inputStream = cr.openInputStream(uri)!!
+                    TableManager.importFromZip(inputStream).getOrThrow()
                 }
+                ui.addItem(item = imported)
             } catch (e: Exception) {
                 ctx.importErrorDialog(e)
             }
@@ -279,7 +298,7 @@ class TableInputMethodFragment : Fragment(), OnItemChangedListener<TableBasedInp
             }
             return
         }
-        lifecycleScope.launch(NonCancellable + Dispatchers.IO) {
+        lifecycleScope.launch {
             val importId = IMPORT_ID++
             val confName = cr.queryFileName(confUri) ?: return@launch
             val dictName = cr.queryFileName(dictUri) ?: return@launch
@@ -292,25 +311,21 @@ class TableInputMethodFragment : Fragment(), OnItemChangedListener<TableBasedInp
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .build().let { nm.notify(importId, it) }
             try {
-                val confStream = cr.openInputStream(confUri)!!
-                val dictStream = cr.openInputStream(dictUri)!!
-                withContext(Dispatchers.Main) {
-                    updateFilesSelectionDialogButton(importing = true)
-                }
-                val imported =
+                updateFilesSelectionDialogButton(importing = true)
+                val imported = withContext(Dispatchers.IO) {
+                    val confStream = cr.openInputStream(confUri)!!
+                    val dictStream = cr.openInputStream(dictUri)!!
                     TableManager.importFromConfAndDict(confName, confStream, dictName, dictStream)
                         .getOrThrow()
-                withContext(Dispatchers.Main) {
-                    dismissFilesSelectionDialog()
-                    ui.addItem(item = imported)
                 }
+                dismissFilesSelectionDialog()
+                ui.addItem(item = imported)
             } catch (e: Exception) {
                 ctx.importErrorDialog(e)
-            }
-            nm.cancel(importId)
-            withContext(Dispatchers.Main) {
+            } finally {
                 updateFilesSelectionDialogButton(importing = false)
             }
+            nm.cancel(importId)
         }
     }
 
@@ -320,7 +335,7 @@ class TableInputMethodFragment : Fragment(), OnItemChangedListener<TableBasedInp
         val nm = ctx.notificationManager
         val im = tableToReplace ?: return
         tableToReplace = null
-        lifecycleScope.launch(NonCancellable + Dispatchers.IO) {
+        lifecycleScope.launch {
             val importId = IMPORT_ID++
             val dictName = cr.queryFileName(uri) ?: return@launch
             if (Dictionary.Type.fromFileName(dictName) == null) {
@@ -336,11 +351,12 @@ class TableInputMethodFragment : Fragment(), OnItemChangedListener<TableBasedInp
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .build().let { nm.notify(importId, it) }
             try {
-                val dictStream = cr.openInputStream(uri)!!
-                im.table = TableManager.replaceTableDict(im, dictName, dictStream).getOrThrow()
-                withContext(Dispatchers.Main) {
-                    ui.updateItem(ui.indexItem(im), im)
+                val imported = withContext(Dispatchers.IO) {
+                    val dictStream = cr.openInputStream(uri)!!
+                    TableManager.replaceTableDict(im, dictName, dictStream).getOrThrow()
                 }
+                im.table = imported
+                ui.updateItem(ui.indexItem(im), im)
                 dustman.forceDirty()
             } catch (e: Exception) {
                 ctx.importErrorDialog(e)
@@ -399,18 +415,8 @@ class TableInputMethodFragment : Fragment(), OnItemChangedListener<TableBasedInp
         batchRemove(indexed)
     }
 
-    override fun onStart() {
-        super.onStart()
-        if (uiInitialized) {
-            viewModel.enableToolbarEditButton(ui.entries.isNotEmpty()) {
-                ui.enterMultiSelect(requireActivity().onBackPressedDispatcher)
-            }
-        }
-    }
-
     override fun onStop() {
         reloadConfig()
-        viewModel.disableToolbarEditButton()
         if (uiInitialized) {
             ui.exitMultiSelect()
         }

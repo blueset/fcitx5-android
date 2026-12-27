@@ -37,12 +37,16 @@ find_package(Boost 1.87.0 REQUIRED COMPONENTS iostreams CONFIG)
 add_compile_definitions("BOOST_ALL_NO_EMBEDDED_GDB_SCRIPTS")
 
 # prebuilt marisa-tire, OpenCC needs it
-set(marisa_DIR "${PREBUILT_DIR}/marisa/${ANDROID_ABI}/lib/cmake/marisa")
-find_package(marisa)
+set(Marisa_DIR "${PREBUILT_DIR}/marisa/${ANDROID_ABI}/lib/cmake/Marisa")
+find_package(Marisa)
 
 # prebuilt opencc
 set(OpenCC_DIR "${PREBUILT_DIR}/opencc/${ANDROID_ABI}/lib/cmake/opencc")
 find_package(OpenCC)
+
+# prebuilt nlohmann_json
+set(nlohmann_json_DIR "${PREBUILT_DIR}/nlohmann_json/${ANDROID_ABI}/share/cmake/nlohmann_json")
+find_package(nlohmann_json)
 
 option(ENABLE_TEST "" OFF)
 option(ENABLE_GUI "" OFF)

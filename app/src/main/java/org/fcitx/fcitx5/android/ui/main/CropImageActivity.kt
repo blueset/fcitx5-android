@@ -1,6 +1,6 @@
 /*
  * SPDX-License-Identifier: LGPL-2.1-or-later
- * SPDX-FileCopyrightText: Copyright 2024 Fcitx5 for Android Contributors
+ * SPDX-FileCopyrightText: Copyright 2024-2025 Fcitx5 for Android Contributors
  */
 
 package org.fcitx.fcitx5.android.ui.main
@@ -52,14 +52,14 @@ import splitties.views.topPadding
 import timber.log.Timber
 import java.io.File
 
-class CropImageActivity : AppCompatActivity(), CropImageView.OnCropImageCompleteListener {
+class CropImageActivity : AppCompatActivity() {
 
     companion object {
         const val CROP_OPTIONS = "crop_options"
         const val CROP_RESULT = "crop_result"
     }
 
-    sealed class CropOption() : Parcelable {
+    sealed class CropOption : Parcelable {
         abstract val width: Int
         abstract val height: Int
 
@@ -87,6 +87,7 @@ class CropImageActivity : AppCompatActivity(), CropImageView.OnCropImageComplete
             val file: File,
             val srcUri: Uri
         ) : CropResult() {
+            // TODO: find some way to transfer large Bitmap without writing to file
             @IgnoredOnParcel
             private var _bitmap: Bitmap? = null
             val bitmap: Bitmap
@@ -120,30 +121,17 @@ class CropImageActivity : AppCompatActivity(), CropImageView.OnCropImageComplete
     private lateinit var toolbar: Toolbar
     private lateinit var cropView: CropImageView
 
-    private fun getDefaultCropImageOptions() = CropImageOptions(
-        // CropImageView
-        snapRadius = 0f,
-        guidelines = CropImageView.Guidelines.ON_TOUCH,
-        showProgressBar = true,
-        progressBarColor = styledColor(android.R.attr.colorAccent),
-        // CropOverlayView
-        borderLineThickness = dp(1f),
-        borderCornerOffset = 0f,
-    )
-
-    private var selectedImageUri: Uri? = null
+    private lateinit var sourceImageUri: Uri
 
     private val launcher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) {
             setResult(RESULT_CANCELED)
             finish()
         } else {
-            selectedImageUri = uri
+            sourceImageUri = uri
             cropView.setImageUriAsync(uri)
         }
     }
-
-    private lateinit var tempOutFile: File
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -168,10 +156,7 @@ class CropImageActivity : AppCompatActivity(), CropImageView.OnCropImageComplete
             navigationIcon = DrawerArrowDrawable(context).apply { progress = 1f }
             setupToolbarMenu(menu)
         }
-        cropView = CropImageView(this).apply {
-            setOnCropImageCompleteListener(this@CropImageActivity)
-            setImageCropOptions(getDefaultCropImageOptions())
-        }
+        cropView = CropImageView(this)
         root = constraintLayout {
             add(toolbar, lParams(matchParent, wrapContent) {
                 topOfParent()
@@ -215,15 +200,31 @@ class CropImageActivity : AppCompatActivity(), CropImageView.OnCropImageComplete
     }
 
     private fun setupCropView(option: CropOption) {
+        cropView.setImageCropOptions(
+            CropImageOptions(
+                // CropImageView
+                snapRadius = 0f,
+                guidelines = CropImageView.Guidelines.ON_TOUCH,
+                showProgressBar = true,
+                progressBarColor = styledColor(android.R.attr.colorAccent),
+                // CropOverlayView
+                borderLineThickness = dp(1f),
+                borderCornerOffset = 0f,
+            )
+        )
         cropView.setAspectRatio(option.width, option.height)
         when (option) {
             is CropOption.New -> {
                 launcher.launch("image/*")
             }
             is CropOption.Edit -> {
-                cropView.setOnSetImageUriCompleteListener { view, uri, e ->
+                sourceImageUri = option.sourceUri
+                // TODO: set cropRect and rotatedDegrees at the same time may not work as expected
+                // maybe we need a better "CropView"
+                cropView.setOnSetImageUriCompleteListener { view, _, _ ->
                     view.cropRect = option.initialRect
                     view.rotatedDegrees = option.initialRotation
+                    cropView.setOnSetImageUriCompleteListener(null)
                 }
                 cropView.setImageUriAsync(option.sourceUri)
             }
@@ -231,28 +232,24 @@ class CropImageActivity : AppCompatActivity(), CropImageView.OnCropImageComplete
     }
 
     private fun onCropImage() {
-        tempOutFile = File.createTempFile("cropped", ".png", cacheDir)
-        cropView.croppedImageAsync(
-            saveCompressFormat = Bitmap.CompressFormat.PNG,
-            reqWidth = cropOption.width,
-            reqHeight = cropOption.height,
-            options = CropImageView.RequestSizeOptions.RESIZE_INSIDE,
-            customOutputUri = Uri.fromFile(tempOutFile)
-        )
-    }
-
-    override fun onCropImageComplete(view: CropImageView, result: CropImageView.CropResult) {
+        val tempOutFile = File.createTempFile("cropped", ".png", cacheDir)
         try {
-            result
+            val bitmap = cropView.getCroppedImage(
+                reqWidth = cropOption.width,
+                reqHeight = cropOption.height,
+                options = CropImageView.RequestSizeOptions.RESIZE_INSIDE,
+            )
+            tempOutFile.outputStream().use { bitmap!!.compress(Bitmap.CompressFormat.PNG, 100, it) }
             val success = CropResult.Success(
-                result.cropRect!!,
-                result.rotation,
-                tempOutFile,
-                (cropOption as? CropOption.Edit)?.sourceUri ?: selectedImageUri!!
+                rect = cropView.cropRect!!,
+                rotation = cropView.rotatedDegrees,
+                file = tempOutFile,
+                srcUri = sourceImageUri
             )
             setResult(RESULT_OK, Intent().putExtra(CROP_RESULT, success))
         } catch (e: Exception) {
-            Timber.e("Exception when cropping image: $e")
+            tempOutFile.delete()
+            Timber.e("Exception when cropping image: ${e.stackTraceToString()}")
             toast(e)
             setResult(RESULT_CANCELED)
         }

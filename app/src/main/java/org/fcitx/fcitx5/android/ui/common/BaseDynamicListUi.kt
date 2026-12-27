@@ -1,6 +1,6 @@
 /*
  * SPDX-License-Identifier: LGPL-2.1-or-later
- * SPDX-FileCopyrightText: Copyright 2021-2023 Fcitx5 for Android Contributors
+ * SPDX-FileCopyrightText: Copyright 2021-2025 Fcitx5 for Android Contributors
  */
 package org.fcitx.fcitx5.android.ui.common
 
@@ -13,6 +13,7 @@ import android.widget.CheckBox
 import android.widget.ImageButton
 import androidx.activity.OnBackPressedDispatcher
 import androidx.coordinatorlayout.widget.CoordinatorLayout
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnAttach
@@ -21,9 +22,8 @@ import androidx.core.view.updateLayoutParams
 import androidx.core.widget.addTextChangedListener
 import androidx.recyclerview.widget.ItemTouchHelper
 import arrow.core.identity
-import com.google.android.material.behavior.HideBottomViewOnScrollBehavior
+import com.google.android.material.behavior.HideViewOnScrollBehavior
 import com.google.android.material.floatingactionbutton.FloatingActionButton
-import com.google.android.material.snackbar.BaseTransientBottomBar
 import com.google.android.material.snackbar.Snackbar
 import org.fcitx.fcitx5.android.R
 import org.fcitx.fcitx5.android.utils.onPositiveButtonClick
@@ -135,14 +135,14 @@ abstract class BaseDynamicListUi<T>(
         addOnItemChangedListener(object : OnItemChangedListener<T> {
             override fun onItemAdded(idx: Int, item: T) {
                 updateFAB()
-                showUndoSnackbar(ctx.getString(R.string.added_x, showEntry(item))) {
+                showSnackbar(ctx.getString(R.string.added_x, showEntry(item))) {
                     removeItem(idx)
                 }
             }
 
             override fun onItemRemoved(idx: Int, item: T) {
                 updateFAB()
-                showUndoSnackbar(ctx.getString(R.string.removed_x, showEntry(item))) {
+                showSnackbar(ctx.getString(R.string.removed_x, showEntry(item))) {
                     addItem(idx, item)
                 }
             }
@@ -150,14 +150,14 @@ abstract class BaseDynamicListUi<T>(
             override fun onItemUpdated(idx: Int, old: T, new: T) {
                 updateFAB()
                 if (mode is Mode.Immutable) return
-                showUndoSnackbar(ctx.getString(R.string.edited_x, showEntry(new))) {
+                showSnackbar(ctx.getString(R.string.edited_x, showEntry(new))) {
                     updateItem(idx, old)
                 }
             }
 
             override fun onItemRemovedBatch(indexed: List<Pair<Int, T>>) {
                 updateFAB()
-                showUndoSnackbar(ctx.getString(R.string.removed_n_items, indexed.size)) {
+                showSnackbar(ctx.getString(R.string.removed_n_items, indexed.size)) {
                     indexed.sortedBy { it.first }.forEach {
                         addItem(it.first, it.second)
                     }
@@ -166,24 +166,17 @@ abstract class BaseDynamicListUi<T>(
         })
     }
 
-    private fun showUndoSnackbar(text: String, action: () -> Unit) {
-        if (!enableUndo || suspendUndo) return
-        Snackbar.make(root, text, Snackbar.LENGTH_SHORT)
-            .setAction(R.string.undo) {
+    private fun showSnackbar(text: String, action: () -> Unit) {
+        if (suspendUndo) return
+        val snackbar = Snackbar.make(root, text, Snackbar.LENGTH_SHORT)
+        if (enableUndo) {
+            snackbar.setAction(R.string.undo) {
                 suspendUndo = true
                 action.invoke()
                 suspendUndo = false
             }
-            .addCallback(object : BaseTransientBottomBar.BaseCallback<Snackbar>() {
-                override fun onShown(transientBottomBar: Snackbar) {
-                    // snackbar is invisible when it attached to parent,
-                    // but change visibility won't trigger `onDependentViewChanged`.
-                    // so we need to update fab position when snackbar fully shown
-                    // see [^1]
-                    fab.translationY = -transientBottomBar.view.height.toFloat()
-                }
-            })
-            .show()
+        }
+        snackbar.show()
     }
 
     open fun updateFAB() {
@@ -310,7 +303,12 @@ abstract class BaseDynamicListUi<T>(
         add(fab, defaultLParams {
             gravity = gravityEndBottom
             margin = dp(16)
-            behavior = object : HideBottomViewOnScrollBehavior<FloatingActionButton>() {
+            behavior = object : HideViewOnScrollBehavior<FloatingActionButton>(EDGE_BOTTOM) {
+                /**
+                 * the `translationY` FAB needs to be shown above the snackbar
+                 */
+                var scrollInOffset = 0f
+
                 @SuppressLint("RestrictedApi")
                 override fun layoutDependsOn(
                     parent: CoordinatorLayout,
@@ -325,10 +323,16 @@ abstract class BaseDynamicListUi<T>(
                     child: FloatingActionButton,
                     dependency: View
                 ): Boolean {
+                    // make sure FAB is above snackbar and doesn't go below bottom inset (eg. navbar)
+                    scrollInOffset = min(0f, dependency.translationY - dependency.height)
                     // [^1]: snackbar is invisible when it attached to parent
-                    // update fab position only when snackbar is visible
-                    if (dependency.isVisible) {
-                        child.translationY = min(0f, dependency.translationY - dependency.height)
+                    // update FAB position only when snackbar is visible
+                    if (isScrolledIn && dependency.isVisible) {
+                        // cancel pending animation to prevent translationY got overridden
+                        // eg. when a new snackbar cancels previous snackbar, the canceled one would start
+                        // an animation (as onDependentViewRemoved below) to update translationY constantly
+                        child.animate().cancel()
+                        child.translationY = scrollInOffset
                         return true
                     }
                     return false
@@ -339,7 +343,23 @@ abstract class BaseDynamicListUi<T>(
                     child: FloatingActionButton,
                     dependency: View
                 ) {
-                    child.translationY = 0f
+                    // if the user dismiss the snackbar manually while FAB is visible,
+                    // move the FAB back to its normal position
+                    if (isScrolledIn) {
+                        child.animate().translationY(0f)
+                    }
+                }
+            }.apply {
+                addOnScrollStateChangedListener { view, _ ->
+                    // overwrite FAB's position when scrolling in while snackbar is visible
+                    if (isScrolledIn && scrollInOffset < 0f) {
+                        // need to post because `HideViewOnScrollBehavior#slideIn` starts animation
+                        // after notifying all onScrollStateChangedListeners
+                        ContextCompat.getMainExecutor(ctx).execute {
+                            view.clearAnimation()
+                            view.animate().translationY(scrollInOffset)
+                        }
+                    }
                 }
             }
         })
